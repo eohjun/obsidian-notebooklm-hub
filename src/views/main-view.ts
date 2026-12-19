@@ -212,6 +212,7 @@ export class MainView extends ItemView {
   }
 
   private renderTab(tabId: string): void {
+    this.queueTab?.destroy();
     this.contentContainer.empty();
 
     switch (tabId) {

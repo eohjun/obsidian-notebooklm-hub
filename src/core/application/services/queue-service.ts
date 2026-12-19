@@ -44,16 +44,23 @@ export class QueueService {
     return this.getAll().filter((n) => n.status === status);
   }
 
-  add(noteData: NoteData): QueuedNote {
+  private enqueue(noteData: NoteData): QueuedNote {
     const id = noteData.path || `text-${Date.now()}`;
     const item: QueuedNote = { id, note: noteData, status: 'pending' };
     this.queue.set(id, item);
+    return item;
+  }
+
+  add(noteData: NoteData): QueuedNote {
+    const item = this.enqueue(noteData);
     this.emit({ type: 'added', item });
     return item;
   }
 
   addBatch(notes: NoteData[]): QueuedNote[] {
-    return notes.map((n) => this.add(n));
+    const items = notes.map(note => this.enqueue(note));
+    if (items.length) this.emit({ type: 'added' });
+    return items;
   }
 
   remove(id: string): void {
@@ -99,39 +106,43 @@ export class QueueService {
     sender: (noteData: NoteData) => Promise<void>,
     onProgress?: (sent: number, failed: number, total: number) => void,
   ): Promise<{ sent: number; failed: number }> {
+    if (this._isProcessing) throw new Error('Queue is already processing');
     const pending = this.getByStatus('pending');
     if (pending.length === 0) return { sent: 0, failed: 0 };
 
     this._isProcessing = true;
     this._shouldStop = false;
-    this.emit({ type: 'processing-start' });
-
     let sent = 0;
     let failed = 0;
 
-    for (const item of pending) {
-      if (this._shouldStop) break;
+    try {
+      this.emit({ type: 'processing-start' });
+      for (const item of pending) {
+        if (this._shouldStop) break;
+        // A path can be removed or requeued while a previous send is in flight.
+        if (this.queue.get(item.id) !== item || item.status !== 'pending') continue;
 
-      this.updateStatus(item.id, 'sending');
+        this.updateStatus(item.id, 'sending');
+        let error: string | undefined;
+        try {
+          await sender(item.note);
+          sent++;
+        } catch (e) {
+          error = e instanceof Error ? e.message : String(e);
+          failed++;
+        }
 
-      try {
-        await sender(item.note);
-        this.updateStatus(item.id, 'sent');
-        sent++;
-      } catch (e) {
-        const error = e instanceof Error ? e.message : String(e);
-        this.updateStatus(item.id, 'failed', error);
-        failed++;
+        if (this.queue.get(item.id) === item) {
+          this.updateStatus(item.id, error === undefined ? 'sent' : 'failed', error);
+        }
+        onProgress?.(sent, failed, pending.length);
       }
-
-      onProgress?.(sent, failed, pending.length);
+      return { sent, failed };
+    } finally {
+      this._isProcessing = false;
+      this._shouldStop = false;
+      this.emit({ type: 'processing-end' });
     }
-
-    this._isProcessing = false;
-    this._shouldStop = false;
-    this.emit({ type: 'processing-end' });
-
-    return { sent, failed };
   }
 
   // ── Event System ──────────────────────────────────────────

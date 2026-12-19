@@ -32,6 +32,7 @@ export class QueueTab {
     this.renderToolbar();
     this.listEl = this.container.createDiv({ cls: 'nlm-queue-list' });
     this.renderFooter();
+    this.toggleProcessingUI(this.queueService.isProcessing);
     this.updateList();
 
     // Subscribe to queue events
@@ -44,6 +45,7 @@ export class QueueTab {
 
   destroy(): void {
     this.unsubscribe?.();
+    this.unsubscribe = undefined;
   }
 
   private renderToolbar(): void {

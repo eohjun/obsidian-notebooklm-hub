@@ -308,7 +308,7 @@ export default class NotebookLMHubPlugin extends Plugin {
     const folder = normalizePath(this.settings.zettelkastenFolder);
     const filePath = normalizePath(file.path);
     return (
-      filePath.startsWith(folder) &&
+      filePath.startsWith(folder + '/') &&
       file.extension === 'md' &&
       /^\d{12}/.test(file.basename)
     );
@@ -371,13 +371,15 @@ export default class NotebookLMHubPlugin extends Plugin {
 
     new Notice(`Preparing to send ${files.length} permanent notes...`);
 
-    for (const file of files) {
-      const noteData = await this.getNoteData(file);
-      this.queueService.add(noteData);
+    const notes: NoteData[] = [];
+    try {
+      for (const file of files) notes.push(await this.getNoteData(file));
+    } finally {
+      // Keep already prepared notes if a subsequent read fails.
+      this.queueService.addBatch(notes);
     }
 
     new Notice(`${files.length} notes added to queue`);
-    this.updateStatusBar();
     await this.activateView();
   }
 
