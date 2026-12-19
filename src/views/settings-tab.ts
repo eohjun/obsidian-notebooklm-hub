@@ -41,6 +41,7 @@ export class NotebookLMHubSettingTab extends PluginSettingTab {
       .setName('Apply server address')
       .setDesc('Save the host and port together when the sync queue is idle.')
       .addButton(btn => btn.setButtonText('Apply').onClick(async () => {
+        if (this.plugin.queueService.savingServerAddress) return;
         if (this.plugin.queueService.isProcessing) {
           new Notice('Wait for the queue to finish or stop it before applying the server address.');
           return;
@@ -53,6 +54,7 @@ export class NotebookLMHubSettingTab extends PluginSettingTab {
         const settings = this.plugin.settings;
         const previous = { mcpHost: settings.mcpHost, mcpPort: settings.mcpPort };
         btn.setDisabled(true);
+        this.plugin.queueService.savingServerAddress = true;
         settings.mcpHost = host;
         settings.mcpPort = Number(port);
         try {
@@ -62,6 +64,7 @@ export class NotebookLMHubSettingTab extends PluginSettingTab {
           Object.assign(settings, previous);
           new Notice('Could not save the server address.');
         } finally {
+          this.plugin.queueService.savingServerAddress = false;
           btn.setDisabled(false);
         }
       }));

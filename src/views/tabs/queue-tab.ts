@@ -113,6 +113,10 @@ export class QueueTab {
       return;
     }
 
+    if (this.queueService.savingServerAddress) {
+      new Notice('Wait for the server address to finish saving.');
+      return;
+    }
     const pending = this.queueService.pendingCount;
     if (pending === 0) {
       new Notice('No pending notes to send');

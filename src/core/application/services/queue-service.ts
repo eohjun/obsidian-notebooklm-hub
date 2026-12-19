@@ -18,6 +18,7 @@ export class QueueService {
   private queue: Map<string, QueuedNote> = new Map();
   private listeners: QueueListener[] = [];
   private _isProcessing = false;
+  savingServerAddress = false;
   private _shouldStop = false;
 
   get isProcessing(): boolean {
@@ -106,6 +107,7 @@ export class QueueService {
     sender: (noteData: NoteData) => Promise<void>,
     onProgress?: (sent: number, failed: number, total: number) => void,
   ): Promise<{ sent: number; failed: number }> {
+    if (this.savingServerAddress) throw new Error('Wait for the server address to finish saving');
     if (this._isProcessing) throw new Error('Queue is already processing');
     const pending = this.getByStatus('pending');
     if (pending.length === 0) return { sent: 0, failed: 0 };
