@@ -1,4 +1,5 @@
 import { PluginSettingTab, Setting, App, Notice } from 'obsidian';
+import { DEFAULT_MCP_HOST } from '../constants';
 import type NotebookLMHubPlugin from '../main';
 
 export class NotebookLMHubSettingTab extends PluginSettingTab {
@@ -13,17 +14,17 @@ export class NotebookLMHubSettingTab extends PluginSettingTab {
     // ── Server Connection ─────────────────────────────────
     containerEl.createEl('h3', { text: 'Server Connection' });
 
+    let host = this.plugin.settings.mcpHost;
+    let port = String(this.plugin.settings.mcpPort);
+
     new Setting(containerEl)
       .setName('MCP server host')
       .setDesc('Host address for the notebooklm-mcp HTTP server')
       .addText((text) =>
         text
-          .setPlaceholder('127.0.0.1')
-          .setValue(this.plugin.settings.mcpHost)
-          .onChange(async (value) => {
-            this.plugin.settings.mcpHost = value || '127.0.0.1';
-            await this.plugin.saveSettings();
-          }),
+          .setPlaceholder(DEFAULT_MCP_HOST)
+          .setValue(host)
+          .onChange(value => { host = value.trim() || DEFAULT_MCP_HOST; }),
       );
 
     new Setting(containerEl)
@@ -32,15 +33,38 @@ export class NotebookLMHubSettingTab extends PluginSettingTab {
       .addText((text) =>
         text
           .setPlaceholder('8000')
-          .setValue(String(this.plugin.settings.mcpPort))
-          .onChange(async (value) => {
-            const port = parseInt(value, 10);
-            if (!isNaN(port) && port > 0 && port < 65536) {
-              this.plugin.settings.mcpPort = port;
-              await this.plugin.saveSettings();
-            }
-          }),
+          .setValue(port)
+          .onChange(value => { port = value.trim(); }),
       );
+
+    new Setting(containerEl)
+      .setName('Apply server address')
+      .setDesc('Save the host and port together when the sync queue is idle.')
+      .addButton(btn => btn.setButtonText('Apply').onClick(async () => {
+        if (this.plugin.queueService.isProcessing) {
+          new Notice('Wait for the queue to finish or stop it before applying the server address.');
+          return;
+        }
+        if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+          new Notice('Enter a port from 1 to 65535.');
+          return;
+        }
+
+        const settings = this.plugin.settings;
+        const previous = { mcpHost: settings.mcpHost, mcpPort: settings.mcpPort };
+        btn.setDisabled(true);
+        settings.mcpHost = host;
+        settings.mcpPort = Number(port);
+        try {
+          await this.plugin.saveSettings();
+          new Notice('Server address saved.');
+        } catch {
+          Object.assign(settings, previous);
+          new Notice('Could not save the server address.');
+        } finally {
+          btn.setDisabled(false);
+        }
+      }));
 
     new Setting(containerEl)
       .setName('Auto-start server')
@@ -69,7 +93,7 @@ export class NotebookLMHubSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Test connection')
-      .setDesc('Check if the MCP server is reachable')
+      .setDesc('Check if the saved MCP server address is reachable')
       .addButton((btn) =>
         btn
           .setButtonText('Test')

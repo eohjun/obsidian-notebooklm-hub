@@ -31,6 +31,7 @@ import type {
 
 export interface INotebookLMClient {
   // ── Server ────────────────────────────────────────────────
+  readonly endpoint: string;
   getServerStatus(): Promise<ServerStatus>;
 
   // ── Notebooks ─────────────────────────────────────────────

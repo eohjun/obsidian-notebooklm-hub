@@ -82,3 +82,48 @@ it('drops an expired session for the next request without replaying the first', 
   expect(methods().slice(4)).toEqual(['initialize', 'notifications/initialized', 'tools/call']);
   expect(request.mock.calls[4][0].headers).not.toHaveProperty('Mcp-Session-Id');
 });
+
+it('honors a confirmed write and leaves later notes pending when the endpoint changes', async () => {
+  const client = new NotebookLMHttpAdapter('localhost', 8000);
+  await client.describeNotebook('a');
+  const queue = new QueueService();
+  const notes = queue.addBatch(['first', 'second'].map(title => ({ title, path: title, content: title })));
+  const sync = new SyncNotes(client, queue);
+  request.mockImplementationOnce(async () => {
+    client.updateConnection('localhost', 9);
+    return response({ content: [{ type: 'text', text: '{"id":"created"}' }] }, 'old');
+  });
+  const result = await sync.processQueue('a');
+  const writes = () => request.mock.calls.filter(([req]) => JSON.parse(req.body).params.name === 'source_add');
+  expect.soft(writes().map(([req]) => req.url)).toEqual(['http://localhost:8000/mcp']);
+  expect.soft(result).toEqual({ sent: 1, failed: 0 });
+  expect(notes.map(item => item.status)).toEqual(['sent', 'pending']);
+  client.updateConnection('localhost', 9000);
+  await sync.processQueue('a');
+  expect(writes().map(([req]) => JSON.parse(req.body).params.arguments.title)).toEqual(['first', 'second']);
+  expect(writes()[1][0].url).toBe('http://localhost:9000/mcp');
+});
+
+it('keeps the new session when an old request returns a late 404', async () => {
+  const client = new NotebookLMHttpAdapter('localhost', 8000);
+  await client.describeNotebook('a');
+  request.mockImplementationOnce(async () => {
+    client.updateConnection('localhost', 9000);
+    await client.describeNotebook('new');
+    return { status: 404, headers: {}, text: 'expired' };
+  });
+  await expect(client.renameNotebook('old', 'name')).rejects.toThrow('expired');
+  await client.describeNotebook('next');
+  expect(request.mock.calls.at(-1)![0].url).toBe('http://localhost:9000/mcp');
+  expect(methods().filter(method => method === 'initialize')).toHaveLength(2);
+});
+
+it('discards stale notebook lists even though dispatched writes retain their outcomes', async () => {
+  const client = new NotebookLMHttpAdapter('localhost', 8000);
+  await client.describeNotebook('a');
+  request.mockImplementationOnce(async () => {
+    client.updateConnection('localhost', 9000);
+    return response({ content: [{ type: 'text', text: '[{"id":"old"}]' }] });
+  });
+  await expect(client.listNotebooks()).rejects.toThrow('connection changed');
+});

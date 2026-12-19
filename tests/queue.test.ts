@@ -98,3 +98,24 @@ it('honors stop after the current send and permits resuming the remainder', asyn
   expect(queue.getByStatus('pending').map(item => item.id)).toEqual(['b']);
   expect(await queue.processAll(async () => {})).toEqual({ sent: 1, failed: 0 });
 });
+
+it('restores Send All on a reopened Queue view when another view started the send', async () => {
+  const queue = new QueueService();
+  queue.add(note('a'));
+  let finish!: () => void;
+  const processing = queue.processAll(() => new Promise<void>(resolve => { finish = resolve; }));
+  const send = { style: { display: '' } };
+  const stop = { style: { display: 'none' } };
+  const parent = {
+    createDiv: () => parent,
+    querySelector: (selector: string) => selector.includes('send-btn') ? send : stop,
+  };
+  const tab = new QueueTab({} as never, queue, {} as never);
+  Object.assign(tab, { renderToolbar: vi.fn(), renderFooter: vi.fn(), updateList: vi.fn() });
+  tab.render(parent as unknown as HTMLElement);
+  expect([send.style.display, stop.style.display]).toEqual(['none', '']);
+  finish();
+  await processing;
+  expect([send.style.display, stop.style.display]).toEqual(['', 'none']);
+  tab.destroy();
+});

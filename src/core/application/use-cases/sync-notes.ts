@@ -19,6 +19,7 @@ export class SyncNotes {
     notebookId: string,
     onProgress?: (sent: number, failed: number, total: number) => void,
   ): Promise<{ sent: number; failed: number }> {
+    const endpoint = this.client.endpoint;
     const sender = async (noteData: NoteData): Promise<void> => {
       let content = noteData.content;
 
@@ -52,6 +53,10 @@ export class SyncNotes {
       });
     };
 
-    return this.queueService.processAll(sender, onProgress);
+    return this.queueService.processAll(sender, (sent, failed, total) => {
+      onProgress?.(sent, failed, total);
+      // Keep the remaining notes pending until a new send is explicitly started.
+      if (this.client.endpoint !== endpoint) this.queueService.requestStop();
+    });
   }
 }

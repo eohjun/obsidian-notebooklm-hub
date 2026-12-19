@@ -55,6 +55,10 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
     this.connection = { baseUrl: `http://${host}:${port}` };
   }
 
+  get endpoint(): string {
+    return this.connection.baseUrl;
+  }
+
   updateConnection(host: string, port: number): void {
     const baseUrl = `http://${host}:${port}`;
     if (baseUrl !== this.connection.baseUrl) this.connection = { baseUrl };
@@ -103,10 +107,11 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
 
     const response = await requestUrl(reqParams);
 
-    this.assertCurrent(connection);
+    // Once dispatched, a write may have succeeded even if the endpoint has changed.
+    // Its response belongs to the original caller and must not reset a newer session.
     if (response.status >= 400) {
       // Discard expired sessions for the next call. Never replay a possible write.
-      if (response.status === 404 && connection.sessionId) {
+      if (response.status === 404 && connection.sessionId && connection === this.connection) {
         this.connection = { baseUrl: connection.baseUrl };
       }
       throw new McpError(
@@ -227,6 +232,14 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
     return typeof result === 'string' ? result : JSON.stringify(result);
   }
 
+  // A late read must not populate the new server's UI with the previous server's data.
+  private async readTool(name: string, args?: Record<string, unknown>): Promise<string> {
+    const connection = this.connection;
+    const text = await this.callTool(name, args);
+    this.assertCurrent(connection);
+    return text;
+  }
+
   /**
    * Call tool and parse JSON from the text response.
    */
@@ -268,7 +281,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
         return { connectionStatus: 'disconnected' };
       }
 
-      const info = await this.callTool('server_info');
+      const info = await this.readTool('server_info');
       return {
         connectionStatus: 'connected',
         version: extractField(info, 'version'),
@@ -286,7 +299,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   // ── Notebooks ─────────────────────────────────────────────
 
   async listNotebooks(): Promise<Notebook[]> {
-    const text = await this.callTool('notebook_list');
+    const text = await this.readTool('notebook_list');
     return parseNotebookList(text);
   }
 
@@ -296,12 +309,12 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   }
 
   async getNotebook(notebookId: string): Promise<NotebookDetail> {
-    const text = await this.callTool('notebook_get', { notebook_id: notebookId });
+    const text = await this.readTool('notebook_get', { notebook_id: notebookId });
     return parseNotebookDetail(text);
   }
 
   async describeNotebook(notebookId: string): Promise<string> {
-    return this.callTool('notebook_describe', { notebook_id: notebookId });
+    return this.readTool('notebook_describe', { notebook_id: notebookId });
   }
 
   async renameNotebook(notebookId: string, newTitle: string): Promise<void> {
@@ -335,11 +348,11 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   }
 
   async describeSource(sourceId: string): Promise<string> {
-    return this.callTool('source_describe', { source_id: sourceId });
+    return this.readTool('source_describe', { source_id: sourceId });
   }
 
   async getSourceContent(sourceId: string): Promise<SourceContent> {
-    const text = await this.callTool('source_get_content', { source_id: sourceId });
+    const text = await this.readTool('source_get_content', { source_id: sourceId });
     return parseSourceContent(text);
   }
 
@@ -348,7 +361,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   }
 
   async listDriveSources(notebookId: string): Promise<Source[]> {
-    const text = await this.callTool('source_list_drive', { notebook_id: notebookId });
+    const text = await this.readTool('source_list_drive', { notebook_id: notebookId });
     return parseSourceList(text);
   }
 
@@ -359,7 +372,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   // ── Query & Chat ──────────────────────────────────────────
 
   async queryNotebook(notebookId: string, query: string): Promise<QueryResponse> {
-    const text = await this.callTool('notebook_query', {
+    const text = await this.readTool('notebook_query', {
       notebook_id: notebookId,
       query,
     });
@@ -372,7 +385,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
     if (params.tags) args.tags = params.tags.join(',');
     if (params.all) args.all = true;
 
-    const text = await this.callTool('cross_notebook_query', args);
+    const text = await this.readTool('cross_notebook_query', args);
     return parseQueryResponse(text);
   }
 
@@ -405,7 +418,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   }
 
   async getStudioStatus(notebookId: string): Promise<StudioArtifact[]> {
-    const text = await this.callTool('studio_status', { notebook_id: notebookId });
+    const text = await this.readTool('studio_status', { notebook_id: notebookId });
     return parseArtifactList(text);
   }
 
@@ -422,7 +435,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
     artifactId: string,
     artifactType: ArtifactType,
   ): Promise<ArrayBuffer> {
-    const text = await this.callTool('download_artifact', {
+    const text = await this.readTool('download_artifact', {
       notebook_id: notebookId,
       artifact_id: artifactId,
       artifact_type: artifactType,
@@ -466,7 +479,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
     const args: Record<string, unknown> = { notebook_id: notebookId };
     if (maxWait) args.max_wait = maxWait;
 
-    const text = await this.callTool('research_status', args);
+    const text = await this.readTool('research_status', args);
     return parseResearchTask(text);
   }
 
@@ -497,7 +510,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   }
 
   async listNotes(notebookId: string): Promise<NlmNote[]> {
-    const text = await this.callTool('note', {
+    const text = await this.readTool('note', {
       notebook_id: notebookId,
       action: 'list',
     });
@@ -525,7 +538,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   // ── Sharing ───────────────────────────────────────────────
 
   async getShareStatus(notebookId: string): Promise<ShareStatus> {
-    const text = await this.callTool('notebook_share_status', { notebook_id: notebookId });
+    const text = await this.readTool('notebook_share_status', { notebook_id: notebookId });
     return parseShareStatus(text);
   }
 
@@ -557,6 +570,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
     if (params.titles) args.titles = params.titles.join(',');
     if (params.action === 'delete' || params.action === 'studio') args.confirm = true;
 
+    if (params.action === 'query') return this.readTool('batch', args);
     return this.callTool('batch', args);
   }
 
@@ -579,7 +593,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   }
 
   async listTags(): Promise<Record<string, string[]>> {
-    const text = await this.callTool('tag', { action: 'list' });
+    const text = await this.readTool('tag', { action: 'list' });
     try {
       return JSON.parse(text);
     } catch {
@@ -606,7 +620,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   }
 
   async listPipelines(): Promise<string[]> {
-    const text = await this.callTool('pipeline', { action: 'list' });
+    const text = await this.readTool('pipeline', { action: 'list' });
     try {
       const parsed = JSON.parse(text);
       return Array.isArray(parsed) ? parsed : [];

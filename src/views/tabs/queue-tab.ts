@@ -35,8 +35,12 @@ export class QueueTab {
     this.toggleProcessingUI(this.queueService.isProcessing);
     this.updateList();
 
-    // Subscribe to queue events
-    this.unsubscribe = this.queueService.on(() => this.updateList());
+    this.unsubscribe = this.queueService.on(({ type }) => {
+      if (type === 'processing-start' || type === 'processing-end') {
+        this.toggleProcessingUI(this.queueService.isProcessing);
+      }
+      this.updateList();
+    });
   }
 
   setNotebookId(id: string): void {
@@ -115,8 +119,6 @@ export class QueueTab {
       return;
     }
 
-    // Toggle buttons
-    this.toggleProcessingUI(true);
     new Notice(`Sending ${pending} notes...`);
 
     try {
@@ -130,8 +132,6 @@ export class QueueTab {
       new Notice(`Done: ${result.sent} sent, ${result.failed} failed`);
     } catch (e) {
       new Notice(`Error: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      this.toggleProcessingUI(false);
     }
   }
 
