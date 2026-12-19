@@ -1,3 +1,4 @@
+import manifest from '../../../../manifest.json';
 import { requestUrl, RequestUrlParam } from 'obsidian';
 import type {
   INotebookLMClient,
@@ -37,51 +38,49 @@ import {
  */
 let requestId = 0;
 
+interface McpConnection {
+  baseUrl: string;
+  sessionId?: string;
+  ready?: Promise<void>;
+}
+
 /**
  * Communicates with the notebooklm-mcp HTTP server using the MCP protocol
  * (Streamable HTTP transport with JSON-RPC 2.0 messages).
  */
 export class NotebookLMHttpAdapter implements INotebookLMClient {
-  private baseUrl: string;
-  private sessionId?: string;
-  private initialized = false;
+  private connection: McpConnection;
 
-  constructor(
-    private host: string = DEFAULT_MCP_HOST,
-    private port: number = DEFAULT_MCP_PORT,
-  ) {
-    this.baseUrl = `http://${host}:${port}`;
+  constructor(host = DEFAULT_MCP_HOST, port = DEFAULT_MCP_PORT) {
+    this.connection = { baseUrl: `http://${host}:${port}` };
   }
 
   updateConnection(host: string, port: number): void {
-    this.host = host;
-    this.port = port;
-    this.baseUrl = `http://${host}:${port}`;
-    this.initialized = false;
-    this.sessionId = undefined;
+    const baseUrl = `http://${host}:${port}`;
+    if (baseUrl !== this.connection.baseUrl) this.connection = { baseUrl };
+  }
+
+  private assertCurrent(connection: McpConnection): void {
+    if (connection !== this.connection) throw new McpError('MCP connection changed', -1);
   }
 
   // ─────────────────────────────────────────────────────────
   // MCP Protocol Layer
   // ─────────────────────────────────────────────────────────
 
-  private async ensureInitialized(): Promise<void> {
-    if (this.initialized) return;
-
+  private async initialize(connection: McpConnection): Promise<void> {
     await this.sendJsonRpc('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
-      clientInfo: { name: 'obsidian-notebooklm-hub', version: '1.0.1' },
+      clientInfo: { name: 'obsidian-notebooklm-hub', version: manifest.version },
     });
 
-    // Session ID is captured from response headers by sendJsonRpc
-    this.initialized = true;
-
-    // Send initialized notification
+    this.assertCurrent(connection);
     await this.sendNotification('notifications/initialized', {});
   }
 
   private async sendJsonRpc(method: string, params: Record<string, unknown>): Promise<any> {
+    const connection = this.connection;
     const id = ++requestId;
     const body = JSON.stringify({
       jsonrpc: '2.0',
@@ -91,12 +90,12 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
     });
 
     const reqParams: RequestUrlParam = {
-      url: `${this.baseUrl}/mcp`,
+      url: `${connection.baseUrl}/mcp`,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json, text/event-stream',
-        ...(this.sessionId ? { 'Mcp-Session-Id': this.sessionId } : {}),
+        ...(connection.sessionId ? { 'Mcp-Session-Id': connection.sessionId } : {}),
       },
       body,
       throw: false,
@@ -104,18 +103,20 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
 
     const response = await requestUrl(reqParams);
 
-    // Capture session ID from response headers (always, before error check)
-    const sid = this.findHeader(response.headers, 'mcp-session-id');
-    if (sid) {
-      this.sessionId = sid;
-    }
-
+    this.assertCurrent(connection);
     if (response.status >= 400) {
+      // Discard expired sessions for the next call. Never replay a possible write.
+      if (response.status === 404 && connection.sessionId) {
+        this.connection = { baseUrl: connection.baseUrl };
+      }
       throw new McpError(
         `MCP server error (${response.status}): ${response.text}`,
         response.status,
       );
     }
+
+    const sid = this.findHeader(response.headers, 'mcp-session-id');
+    if (sid) connection.sessionId = sid;
 
     // Parse response — may be JSON or SSE
     const contentType = this.findHeader(response.headers, 'content-type') || '';
@@ -157,16 +158,20 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
       params,
     });
 
-    await requestUrl({
-      url: `${this.baseUrl}/mcp`,
+    const response = await requestUrl({
+      url: `${this.connection.baseUrl}/mcp`,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(this.sessionId ? { 'Mcp-Session-Id': this.sessionId } : {}),
+        'Accept': 'application/json, text/event-stream',
+        ...(this.connection.sessionId ? { 'Mcp-Session-Id': this.connection.sessionId } : {}),
       },
       body,
       throw: false,
     });
+    if (response.status < 200 || response.status >= 300) {
+      throw new McpError('MCP initialization notification failed', response.status);
+    }
   }
 
   private parseSSEResponse(text: string): any {
@@ -194,12 +199,22 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
    * Call an MCP tool and return the text content from the result.
    */
   private async callTool(name: string, args: Record<string, unknown> = {}): Promise<string> {
-    await this.ensureInitialized();
+    const connection = this.connection;
+    connection.ready ??= this.initialize(connection).catch(error => {
+      if (this.connection === connection) this.connection = { baseUrl: connection.baseUrl };
+      throw error;
+    });
+    await connection.ready;
+    this.assertCurrent(connection);
 
     const result = await this.sendJsonRpc('tools/call', {
       name,
       arguments: args,
     });
+
+    if (result?.isError) {
+      throw new McpError(result.content?.[0]?.text || `MCP tool failed: ${name}`, -1);
+    }
 
     // MCP tool results have content array with type/text entries
     if (result?.content && Array.isArray(result.content)) {
@@ -232,7 +247,7 @@ export class NotebookLMHttpAdapter implements INotebookLMClient {
   async isHealthy(): Promise<boolean> {
     try {
       const response = await requestUrl({
-        url: `${this.baseUrl}/health`,
+        url: `${this.connection.baseUrl}/health`,
         method: 'GET',
         throw: false,
       });
